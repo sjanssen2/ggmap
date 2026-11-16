@@ -360,12 +360,13 @@ def process_study(metadata: pd.DataFrame,
     res_taxonomy_GG138 = None
     if fp_taxonomy_trained_classifier_gg138_chloroMitoRemoval is not None:
         res_taxonomy_GG138 = taxonomy_RDP(counts, fp_taxonomy_trained_classifier_gg138_chloroMitoRemoval, dry=dry, wait=True, use_grid=use_grid, ppn=ppn, environment=conda_env_gg138_chloroMitoRemoval)
-        idx_chloroplast_mitochondria = res_taxonomy_GG138['results'][res_taxonomy_GG138['results']['Taxon'].apply(lambda lineage: 'c__Chloroplast' in lineage or 'f__mitochondria' in lineage)]['Taxon'].index
+        idx_chloroplast_mitochondria = set(res_taxonomy_GG138['results'][res_taxonomy_GG138['results']['Taxon'].apply(lambda lineage: 'c__chloroplast' in lineage.lower() or 'f__mitochondria' in lineage.lower())]['Taxon'].index)
 
     # compute taxonomic lineages for feature sequences
     res_taxonomy = None
     if (fp_taxonomy_trained_classifier is not None) and (fp_taxonomy_trained_classifier != fp_taxonomy_trained_classifier_gg138_chloroMitoRemoval):
         res_taxonomy = taxonomy_RDP(counts, fp_taxonomy_trained_classifier, dry=dry, wait=True, use_grid=use_grid, ppn=ppn)
+        idx_chloroplast_mitochondria |= set(res_taxonomy['results'][res_taxonomy['results']['Taxon'].apply(lambda lineage: 'c__chloroplast' in lineage.lower() or 'f__mitochondria' in lineage.lower())]['Taxon'].index)
     else:
         res_taxonomy = res_taxonomy_GG138
 
