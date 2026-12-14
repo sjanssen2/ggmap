@@ -143,7 +143,7 @@ def load_sequences_pynast(file_pynast_alignment, file_otumap,
             file_otumap.split('/')[-1]))
 
     # subset the alignment to those sequences that are selected from OTU map
-    ali_otumap = ali.loc[set(seqids_to_use) & set(ali.index)]
+    ali_otumap = ali.loc[list(set(seqids_to_use) & set(ali.index))]
     if verbose:
         out.write(("% 8i sequences selected from OTU map and alignment. "
                    "Surprise: %i sequences of OTU map are NOT in "
