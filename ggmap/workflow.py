@@ -173,10 +173,14 @@ def project_trimprimers(primerseq_fwd:str, primerseq_rev:str, prj_data, verbose=
 
     return prj_data
 
-def project_deblur(prj_data, trimlength=150, ppn=10, pattern_fwdfiles="*_R1_001.fastq.gz", pmem='8GB', walltime='4:00:00', outdir=None):
+def project_deblur(prj_data, trimlength=150, pattern_fwdfiles="*_R1_001.fastq.gz", outdir=None, dry=False):
     """Expects to find fastq files in prj_data['paths']['trimmed']
        Writes results into prj_data['paths']['deblur'] and prj_data['paths']['deblur_table']"""
-    res_deblur = deblur(prj_data['paths']['trimmed'], trimlength, pattern_fwdfiles, ppn=ppn, dry=False, wait=False, walltime=walltime, pmem=pmem)
+    res_deblur = deblur(
+        dir_fastqs=prj_data['paths']['trimmed'],
+        trimlength=trimlength,
+        pattern_fwdfiles=pattern_fwdfiles,
+        dry=dry, wait=False)
     if res_deblur['results'] is not None:
         prj_data['paths']['deblur'] = os.path.join(prj_data['paths']['tmp_workdir'], 'deblur' if outdir is None else outdir)
         # create temp dir
@@ -360,12 +364,13 @@ def process_study(metadata: pd.DataFrame,
     res_taxonomy_GG138 = None
     if fp_taxonomy_trained_classifier_gg138_chloroMitoRemoval is not None:
         res_taxonomy_GG138 = taxonomy_RDP(counts, fp_taxonomy_trained_classifier_gg138_chloroMitoRemoval, dry=dry, wait=True, use_grid=use_grid, ppn=ppn, environment=conda_env_gg138_chloroMitoRemoval)
-        idx_chloroplast_mitochondria = res_taxonomy_GG138['results'][res_taxonomy_GG138['results']['Taxon'].apply(lambda lineage: 'c__Chloroplast' in lineage or 'f__mitochondria' in lineage)]['Taxon'].index
+        idx_chloroplast_mitochondria = set(res_taxonomy_GG138['results'][res_taxonomy_GG138['results']['Taxon'].apply(lambda lineage: 'c__chloroplast' in lineage.lower() or 'f__mitochondria' in lineage.lower())]['Taxon'].index)
 
     # compute taxonomic lineages for feature sequences
     res_taxonomy = None
     if (fp_taxonomy_trained_classifier is not None) and (fp_taxonomy_trained_classifier != fp_taxonomy_trained_classifier_gg138_chloroMitoRemoval):
         res_taxonomy = taxonomy_RDP(counts, fp_taxonomy_trained_classifier, dry=dry, wait=True, use_grid=use_grid, ppn=ppn)
+        idx_chloroplast_mitochondria |= set(res_taxonomy['results'][res_taxonomy['results']['Taxon'].apply(lambda lineage: 'c__chloroplast' in lineage.lower() or 'f__mitochondria' in lineage.lower())]['Taxon'].index)
     else:
         res_taxonomy = res_taxonomy_GG138
 
