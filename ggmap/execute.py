@@ -12,6 +12,7 @@ from datetime import datetime
 from pickle import dump, load
 from shutil import rmtree
 from re import findall, IGNORECASE
+from types import FunctionType
 
 import pandas as pd
 
@@ -180,7 +181,7 @@ def _add_timing_cmds(commands, file_timing):
            cmd.startswith('source ') or\
            cmd.startswith('ulimit '):
                 timing_cmds.append(cmd)
-        elif cmd.startswith('if [ '):
+        elif cmd.startswith('if [ ') or cmd.startswith('if [[ '):
             ifcon, rest = findall(
                 r'(if \[.+?\];\s*then\s*)(.+)', cmd, IGNORECASE)[0]
             timing_cmds.append(('%s '
@@ -212,6 +213,29 @@ def get_conda_activate_cmd(use_grid, environment):
             settings.DIR_CONDA, settings.DIR_CONDA, environment)
     return cmd_conda
 
+
+def _dictify(inp, fill, valid_keys=['pre', 'main', 'post']):
+    """I've migrated cluster jobs to pre/main/post dependencies. Consumer might
+       not yet use this schema, thus we convert these params into proper dict
+       as a service."""
+    result = dict()
+    if isinstance(inp, dict):
+        if set(inp.keys() - set(valid_keys)) != set([]):
+           raise ValueError(
+               ("your dictionary has unknown keys: '%s'. "
+                "Please only use 'pre', 'main', and 'post'!") % "','".join(
+                   set(inp.keys() - set(valid_keys))))
+        result = inp
+    else:
+        result['main'] = inp
+
+    for k in valid_keys:
+        if k not in result.keys():
+            result[k] = fill
+
+    assert isinstance(result, dict), 'result is not a dictionary: %s' % type(results)
+    assert len(result) == len(valid_keys), 'number keys mismatch: %s' % str(result)
+    return result
 
 def cluster_run(cmds, jobname, result, environment=None,
                 walltime='4:00:00', nodes=1, ppn=10, pmem='8GB',
@@ -318,16 +342,21 @@ def cluster_run(cmds, jobname, result, environment=None,
     # highly parallel be executed e.g. rarefaction iterations.
     # Therefore, I expect cmds to be a dictionary with keys 'pre' 'main' and
     # 'post'
-    if isinstance(cmds, dict):
-        if set(cmds.keys() - set(VALID_CMDS_KEYS)) != set([]):
-            raise ValueError(
-                ("your command dictionary has unknown keys: '%s'. "
-                 "Please only use 'pre', 'main', and 'post'!") % "','".join(
-                    set(cmds.keys() - set(VALID_CMDS_KEYS))))
-    elif isinstance(cmds, list):
-        # no specific command category given, assume all commands shall be "main"
-        cmds = {'pre': [], 'main': cmds, 'post': []}
-    assert isinstance(cmds, dict)
+    # if isinstance(cmds, dict):
+    #     if set(cmds.keys() - set(VALID_CMDS_KEYS)) != set([]):
+    #         raise ValueError(
+    #             ("your command dictionary has unknown keys: '%s'. "
+    #              "Please only use 'pre', 'main', and 'post'!") % "','".join(
+    #                 set(cmds.keys() - set(VALID_CMDS_KEYS))))
+    # elif isinstance(cmds, list):
+    #     # no specific command category given, assume all commands shall be "main"
+    #     cmds = {'pre': [], 'main': cmds, 'post': []}
+    # assert isinstance(cmds, dict)
+    cmds = _dictify(cmds, valid_keys=VALID_CMDS_KEYS, fill=[])
+    ppn = _dictify(ppn, valid_keys=VALID_CMDS_KEYS, fill=ppn)
+    pmem = _dictify(pmem, valid_keys=VALID_CMDS_KEYS, fill=pmem)
+    array = _dictify(array, valid_keys=VALID_CMDS_KEYS, fill=1)
+    walltime = _dictify(walltime, valid_keys=VALID_CMDS_KEYS, fill=walltime)
 
     for cmdtype in VALID_CMDS_KEYS:
         for cmd in cmds[cmdtype]:
@@ -342,8 +371,8 @@ def cluster_run(cmds, jobname, result, environment=None,
                 fps_timing[cmdtype] = '%s.t${%s}.%s' % (jobname, settings.VARNAME_PBSARRAY, cmdtype)
             else:
                 fps_timing[cmdtype] = '%s.%s' % (file_timing, cmdtype)
-            if cmdtype != 'main':
-                fps_timing[cmdtype] = fps_timing[cmdtype].replace('${%s}' % settings.VARNAME_PBSARRAY, '')
+            #if cmdtype != 'main':
+            #    fps_timing[cmdtype] = fps_timing[cmdtype].replace('${%s}' % settings.VARNAME_PBSARRAY, '')
             cmds[cmdtype] = _add_timing_cmds(cmds[cmdtype], fps_timing[cmdtype])
 
     cmd_list = {k: "" for k in VALID_CMDS_KEYS}
@@ -379,12 +408,18 @@ def cluster_run(cmds, jobname, result, environment=None,
     slurm = False
     if use_grid is False:
         cmd_list['SPAWN'] = cmd_conda
-        cmd_list['SPAWN'] += " && ".join(cmds['pre'])
-        if len(cmds['pre']) > 0:
-            cmd_list['SPAWN'] += ' && '
-        cmd_list['SPAWN'] += ' for %s in `seq 1 %i`; do %s; done;' % (
-            settings.VARNAME_PBSARRAY, array, " && ".join(cmds['main']))
-        cmd_list['SPAWN'] += ' %s' % " && ".join(cmds['post'])
+        #print("STEFAN", cmd_list['SPAWN'])
+        #for i, cmdtype in enumerate(VALID_CMDS_KEYS):
+        cmd_list['SPAWN'] += ' && '.join([
+            'for %s in `seq 1 %i`; do %s; done' % (settings.VARNAME_PBSARRAY, array[cmdtype], " && ".join(cmds[cmdtype]))
+            for cmdtype in VALID_CMDS_KEYS
+            if len(cmds[cmdtype]) > 0])
+        # cmd_list['SPAWN'] += " && ".join(cmds['pre'])
+        # if len(cmds['pre']) > 0:
+        #     cmd_list['SPAWN'] += ' && '
+        # cmd_list['SPAWN'] += ' for %s in `seq 1 %i`; do %s; done;' % (
+        #     settings.VARNAME_PBSARRAY, array['main'], " && ".join(cmds['main']))
+        # cmd_list['SPAWN'] += ' %s' % " && ".join(cmds['post'])
     else:
         pwd = subprocess.check_output(["pwd"]).decode('ascii').rstrip()
 
@@ -408,7 +443,7 @@ def cluster_run(cmds, jobname, result, environment=None,
         if slurm is False:
             highmem = ''
             if settings.GRIDNAME == 'barnacle':
-                if ppn * int(pmem[:-2]) > 250:
+                if ppn['main'] * int(pmem['main'][:-2]) > 250:
                     highmem = ':highmem'
             files_loc = ''
             if file_qid is not None:
@@ -416,25 +451,25 @@ def cluster_run(cmds, jobname, result, environment=None,
                     ["/".join(file_qid.split('/')[:-1])] * 2)
 
             flag_array = ''
-            if array > 1:
+            if array['main'] > 1:
                 if settings.GRIDNAME == 'barnacle' or settings.GRIDNAME == 'JLU':
-                    flag_array = '-t 1-%i' % array
+                    flag_array = '-t 1-%i' % array['main']
                 elif settings.GRIDNAME == 'HPCHHU':
-                    flag_array = '-J 1-%i' % array
+                    flag_array = '-J 1-%i' % array['main']
             resources = " -l walltime=%s,nodes=%i%s:ppn=%i,mem=%s " % (
-                walltime, nodes, highmem, ppn, pmem)
+                walltime['main'], nodes, highmem, ppn['main'], pmem['main'])
             if settings.GRIDNAME == 'JLU':
                 # further differentiate between old and new 18.04 cluster (08.04.2020)
-                arg_multislot = " -pe multislot %i " % ppn
+                arg_multislot = " -pe multislot %i " % ppn['main']
                 #if settings.GRIDENGINE_BINDIR == '/usr/bin/':
                     # according to Burkhard, the "new cluster" doesn't have multislots yet
                     # UPDATE: 2021-01-06: "das PE ist da, sollte auch funktionieren"
                 #    arg_multislot = ""
-                pmem_value = pmem
-                if pmem is None:
+                pmem_value = pmem['main']
+                if pmem['main'] is None:
                     pmem_value = '8GB'
                 else:
-                    pmem_value = pmem[:-1] if pmem.upper().endswith('B') else pmem
+                    pmem_value = pmem['main'][:-1] if pmem['main'].upper().endswith('B') else pmem['main']
                 resources = " -l virtual_free=%s %s -S /bin/bash " % (pmem_value, arg_multislot)
             ge_cmd = (
                 ("%s/qsub %s %s -V %s -N cr_%s %s %s -r y") %
@@ -452,20 +487,19 @@ def cluster_run(cmds, jobname, result, environment=None,
                 slurm_script += '#SBATCH --error=%s/slurmlog-%%x-%%A.%%a_%s.err\n' % (pwd if file_qid is None else os.path.abspath(os.path.dirname(file_qid)), cmdtype)
                 slurm_script += '#SBATCH --partition=%s\n' % settings.GRID_ACCOUNT
                 slurm_script += '#SBATCH --ntasks=1\n'
-                slurm_script += '#SBATCH --cpus-per-task=%i\n' % ppn
-                slurm_script += '#SBATCH --mem-per-cpu=%s\n' % (pmem.upper() if pmem is not None else '8GB')
+                slurm_script += '#SBATCH --cpus-per-task=%i\n' % ppn[cmdtype]
+                slurm_script += '#SBATCH --mem-per-cpu=%s\n' % (pmem[cmdtype].upper() if pmem[cmdtype] is not None else '8GB')
                 slurm_script += '#SBATCH --time=%s\n' % _time_torque2slurm(
-                    walltime)
-                if cmdtype == 'main':
-                    slurm_script += '#SBATCH --array=1-%i\n' % array
+                    walltime[cmdtype])
+                slurm_script += '#SBATCH --array=1-%i\n' % array[cmdtype]
                 if cmdtype == 'post' and (no_mail is False):
                     slurm_script += '#SBATCH --mail-type=END,FAIL\n'
                     slurm_script += '#SBATCH --mail-user=%s\n\n' % settings.GRID_EMAIL_NOTIFICATION
                 slurm_script += '$(which uname) -a\n'
 
                 for cmd in cmds[cmdtype]:
-                    if cmdtype != 'main':
-                        assert settings.VARNAME_PBSARRAY not in cmd, "array job can only be used in 'main'"
+                    #if cmdtype != 'main':
+                    #    assert settings.VARNAME_PBSARRAY not in cmd, "array job can only be used in 'main'"
                     slurm_script += '%s\n' % (cmd.replace(
                         '${%s}' % settings.VARNAME_PBSARRAY, '${SLURM_ARRAY_TASK_ID}'))
                 if file_qid is not None:
@@ -483,7 +517,7 @@ def cluster_run(cmds, jobname, result, environment=None,
                 cmd_list['SPAWN'] = 'unset SLURM_MEM_PER_NODE && '
             cmd_list['SPAWN'] += cmd_conda
             cmd_list['SPAWN'] += ' qid_pre=`%ssbatch --parsable %s`' % (settings.GRIDENGINE_BINDIR, fps_scripts['pre'])
-            cmd_list['SPAWN'] += ' && qid_main=`%ssbatch --parsable --dependency=aftercorr:$qid_pre %s`' % (settings.GRIDENGINE_BINDIR, fps_scripts['main'])
+            cmd_list['SPAWN'] += ' && qid_main=`%ssbatch --parsable --dependency=afterok:$qid_pre %s`' % (settings.GRIDENGINE_BINDIR, fps_scripts['main'])
             cmd_list['SPAWN'] += ' && %ssbatch --parsable --depend=afterany:$qid_main %s' % (settings.GRIDENGINE_BINDIR, fps_scripts['post'])
 
     if dry is True:
@@ -639,7 +673,7 @@ def get_cache_filename(cache_arguments, jobname):
             cache_args_original[arg] = cache_arguments[arg]
             dm = cache_arguments[arg]
             cache_arguments[arg] = dm.filter(sorted(dm.ids)).data
-        if (type(cache_arguments[arg]) == dict):
+        elif (type(cache_arguments[arg]) == dict):
             if (len({type(v) for v in cache_arguments[arg].values()} ^
                     set([DistanceMatrix])) == 0):
                 cache_args_original[arg] = cache_arguments[arg]
@@ -647,15 +681,15 @@ def get_cache_filename(cache_arguments, jobname):
                     {k: dm.filter(sorted(dm.ids)).data
                      for k, dm
                      in cache_arguments[arg].items()})
-        if (type(cache_arguments[arg]) == pd.Series) or (type(cache_arguments[arg]) == pd.DataFrame):
+        elif (type(cache_arguments[arg]) == pd.Series) or (type(cache_arguments[arg]) == pd.DataFrame):
             cache_args_original[arg] = cache_arguments[arg]
             cache_arguments[arg] = pandas_hash(cache_arguments[arg])
-        if isinstance(cache_arguments[arg], Table):
+        elif isinstance(cache_arguments[arg], Table):
             cache_args_original[arg] = cache_arguments[arg]
             cache_arguments[arg] = sorted(list(cache_arguments[arg].ids('sample'))) + \
                                    sorted(list(cache_arguments[arg].ids('observation'))) + \
                                    [cache_arguments[arg].get_table_density()]
-        if (type(cache_arguments[arg]) == str) and os.path.exists(cache_arguments[arg]):
+        elif (type(cache_arguments[arg]) == str) and os.path.exists(cache_arguments[arg]):
             cache_args_original[arg] = cache_arguments[arg]
             if os.path.isfile(cache_arguments[arg]):
                 # if argument can be used as a file path and the file actually exists...
@@ -665,6 +699,9 @@ def get_cache_filename(cache_arguments, jobname):
             else:
                 # assume path is directory
                 cache_arguments[arg] = os.path.abspath(cache_arguments[arg])
+        elif isinstance(cache_arguments[arg], FunctionType):
+            cache_args_original[arg] = cache_arguments[arg].__qualname__
+            cache_arguments[arg].__qualname__
 
         # for better debugging, write hash sum for each input argument in result object
         if cache_arguments[arg] is None:
