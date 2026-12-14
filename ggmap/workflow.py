@@ -173,10 +173,14 @@ def project_trimprimers(primerseq_fwd:str, primerseq_rev:str, prj_data, verbose=
 
     return prj_data
 
-def project_deblur(prj_data, trimlength=150, ppn=10, pattern_fwdfiles="*_R1_001.fastq.gz", pmem='8GB', walltime='4:00:00', outdir=None):
+def project_deblur(prj_data, trimlength=150, pattern_fwdfiles="*_R1_001.fastq.gz", outdir=None, dry=False):
     """Expects to find fastq files in prj_data['paths']['trimmed']
        Writes results into prj_data['paths']['deblur'] and prj_data['paths']['deblur_table']"""
-    res_deblur = deblur(prj_data['paths']['trimmed'], trimlength, pattern_fwdfiles, ppn=ppn, dry=False, wait=False, walltime=walltime, pmem=pmem)
+    res_deblur = deblur(
+        dir_fastqs=prj_data['paths']['trimmed'],
+        trimlength=trimlength,
+        pattern_fwdfiles=pattern_fwdfiles,
+        dry=dry, wait=False)
     if res_deblur['results'] is not None:
         prj_data['paths']['deblur'] = os.path.join(prj_data['paths']['tmp_workdir'], 'deblur' if outdir is None else outdir)
         # create temp dir
